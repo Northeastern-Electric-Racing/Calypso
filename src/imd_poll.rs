@@ -1,7 +1,7 @@
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
-use socketcan::{CanDataFrame, CanFrame, EmbeddedFrame, Id};
+use socketcan::{CanAnyFrame, CanDataFrame, CanFrame, EmbeddedFrame, Id};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -121,7 +121,7 @@ const SENDABLES: [ImdPacket; 9] = [
 /// Panics if it doesnt work
 pub async fn imd_poll_main(
     cancel_token: CancellationToken,
-    can_send: mpsc::Sender<CanFrame>,
+    can_send: mpsc::Sender<CanAnyFrame>,
     mut can_recv: mpsc::Receiver<CanDataFrame>,
     mqtt_send: mpsc::Sender<(String, ServerData)>,
 ) {
@@ -182,7 +182,7 @@ pub async fn imd_poll_main(
                     curr_idex = 0;
                 }
                 // send can frame.  Byte 1 is the ID of the data we want
-                if let Err(err) = can_send.send(CanFrame::new(id, &[SENDABLES[curr_idex].id]).expect("Failed to create IMD frame")).await {
+                if let Err(err) = can_send.send(CanFrame::new(id, &[SENDABLES[curr_idex].id]).expect("Failed to create IMD frame").into()).await {
                     warn!("Error sending IMD frame: {}", err);
                 }
 

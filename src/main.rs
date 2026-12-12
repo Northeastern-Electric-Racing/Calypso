@@ -19,7 +19,8 @@ use calypso::{
 use clap::Parser;
 use definition_rs::BidirMode;
 use socketcan::{
-    CanDataFrame, CanError, CanFrame, EmbeddedFrame, Frame, Id, SocketOptions, tokio::CanSocket,
+    CanAnyFrame, CanDataFrame, CanError, CanFdFrame, CanFrame, EmbeddedFrame, Frame, Id,
+    SocketOptions, id::FdFlags, tokio::CanFdSocket,
 };
 use tokio::{
     signal,
@@ -82,9 +83,9 @@ async fn can_manager(
     main_send_to_siren: Sender<(String, ServerData)>,
     alt_send_to_siren: Option<Sender<(String, ServerData)>>,
     send_raw_can: Option<Sender<CanDataFrame>>,
-    mut send_over_can: Receiver<CanFrame>,
+    mut send_over_can: Receiver<CanAnyFrame>,
 ) {
-    let socket = CanSocket::open(&can_interface).expect("Failed to open CAN socket!");
+    let socket = CanFdSocket::open(&can_interface).expect("Failed to open CAN socket!");
     socket
         .set_error_filter_accept_all()
         .expect("Failed to set error mask on CAN socket!");
@@ -122,7 +123,7 @@ async fn can_manager(
                 }
             }
             Some(frame) = send_over_can.recv() => {
-                match socket.write_frame(frame).await {
+                match socket.write_frame(&frame).await {
                     Ok(()) => (),
                     Err(r) => warn!("Could not send CAN frame: {}", r),
                 }
@@ -147,7 +148,7 @@ async fn can_manager(
  * cnt: a variable incremented per MQTT message sent over `main_send`
  */
 async fn pub_frame(
-    frame: CanFrame,
+    frame: CanAnyFrame,
     timestamp: SystemTime,
     main_send: &Sender<(String, ServerData)>,
     alt_send: Option<&Sender<(String, ServerData)>>,
@@ -156,7 +157,7 @@ async fn pub_frame(
 ) {
     let decoded_data = match frame {
         // CanDataFrame
-        CanFrame::Data(data_frame) => {
+        CanAnyFrame::Normal(data_frame) => {
             let data = data_frame.data();
             let id: u32 = match data_frame.id() {
                 socketcan::Id::Standard(std) => std.as_raw().into(),
@@ -182,7 +183,7 @@ async fn pub_frame(
             }
         }
         // CanRemoteFrame
-        CanFrame::Remote(remote_frame) => {
+        CanAnyFrame::Remote(remote_frame) => {
             // Send frame ID for Remote
             vec![DecodeData::new(
                 vec![remote_frame.raw_id() as f32],
@@ -192,7 +193,7 @@ async fn pub_frame(
             )]
         }
         // CanErrorFrame
-        CanFrame::Error(error_frame) => {
+        CanAnyFrame::Error(error_frame) => {
             // Publish enum index of error onto CAN
             // TODO: maybe look into better representation?
             let error_index: f32 = match CanError::from(error_frame) {
@@ -214,6 +215,24 @@ async fn pub_frame(
                 "CanError enum",
                 None,
             )]
+        }
+
+        CanAnyFrame::Fd(fd_frame) => {
+            let data = fd_frame.data();
+            let id: u32 = match fd_frame.id() {
+                socketcan::Id::Standard(std) => std.as_raw().into(),
+                socketcan::Id::Extended(ext) => ext.as_raw(),
+            };
+
+            match DECODE_FUNCTION_MAP.get(&id) {
+                Some(func) => func(data),
+                None => vec![DecodeData::new(
+                    vec![id as f32],
+                    "Calypso/Unknown",
+                    "ID",
+                    None,
+                )],
+            }
         }
     };
     // TODO switch to hardware timestamps
@@ -254,7 +273,7 @@ async fn pub_frame(
  */
 async fn bidir_manager(
     token: CancellationToken,
-    can_push_send: Sender<CanFrame>,
+    can_push_send: Sender<CanAnyFrame>,
     mut siren_recv: Receiver<(String, CommandData)>,
     encode: bool,
 ) {
@@ -295,10 +314,13 @@ async fn bidir_manager(
 }
 
 /**
- * Helper function to create a `CanFrame`
+ * Helper function to create a CAN frame
  * msg: (id, `EncodeData`), the message to send
+ *
+ * Payloads of up to 8 bytes are sent as classic CAN frames, longer payloads (up to 64 bytes)
+ * as CAN FD frames with bit rate switching. Returns `None` if the payload is over 64 bytes.
  */
-fn create_frame(msg: (&u32, &EncodeData)) -> Option<CanFrame> {
+fn create_frame(msg: (&u32, &EncodeData)) -> Option<CanAnyFrame> {
     let id: Id = if msg.1.is_ext {
         socketcan::ExtendedId::new(msg.1.id)
             .unwrap_or_else(|| panic!("Invalid extended ID: {}", msg.1.id))
@@ -314,7 +336,11 @@ fn create_frame(msg: (&u32, &EncodeData)) -> Option<CanFrame> {
         .into()
     };
 
-    CanFrame::new(id, &msg.1.value)
+    if msg.1.value.len() <= 8 {
+        CanFrame::new(id, &msg.1.value).map(CanAnyFrame::from)
+    } else {
+        CanFdFrame::with_flags(id, &msg.1.value, FdFlags::BRS).map(CanAnyFrame::from)
+    }
 }
 
 /**
@@ -322,7 +348,10 @@ fn create_frame(msg: (&u32, &EncodeData)) -> Option<CanFrame> {
  * `send_map`: A map of CAN IDs and data to be sent to the car
  * `can_push_send`: A channel to send CAN messages
  */
-async fn release_commands(send_map: &HashMap<u32, EncodeData>, can_push_send: &Sender<CanFrame>) {
+async fn release_commands(
+    send_map: &HashMap<u32, EncodeData>,
+    can_push_send: &Sender<CanAnyFrame>,
+) {
     for msg in send_map {
         // let id = u32::from_str_radix((msg.1.1).trim_start_matches("0x"), 16).expect("Invalid CAN ID!");
 
@@ -348,7 +377,7 @@ async fn release_commands(send_map: &HashMap<u32, EncodeData>, can_push_send: &S
 fn parse_msg(
     msg: (String, CommandData),
     send_map: &mut HashMap<u32, EncodeData>,
-) -> Option<CanFrame> {
+) -> Option<CanAnyFrame> {
     let key = if let Some(key) = msg.0.split('/').next_back() {
         key.to_owned()
     } else {
@@ -428,7 +457,7 @@ async fn main() {
     };
 
     // a channel to give CAN messages back out (car commands)
-    let (can_push_send, can_push_recv) = mpsc::channel::<CanFrame>(100);
+    let (can_push_send, can_push_recv) = mpsc::channel::<CanAnyFrame>(100);
 
     // a channel to give messages to the bidir manager
     let (siren_recv_send, siren_recv_recv) = if cli.encode {
