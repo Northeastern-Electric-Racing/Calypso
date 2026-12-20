@@ -2,7 +2,7 @@
 
 > **AI disclaimer:** this crate and its documentation were written with Claude and have not been reviewed line by line by a human. The sim does not affect the `calypso` code that runs on the car, but use it with caution when sending commands to the car.
 
-Standalone CAN simulation tool. Publishes simulated messages over Zenoh, matching the main `calypso` decoder's `--zenoh` output, for testing UIs and dependent services without a live CAN bus.
+Standalone CAN simulation tool. Publishes simulated messages over Zenoh, matching the main `calypso` decoder's output, for testing UIs and dependent services without a live CAN bus.
 
 `calypso-sim` is a member of the top-level workspace, so `cargo build --all` from
 the repo root covers it. The examples below run from this directory for brevity;
@@ -41,7 +41,7 @@ cargo run -- --stream --mock                                      # stream + liv
 
 ## Transport (Zenoh)
 
-Every mode publishes a Zenoh `put` with the topic as the key expression, encoded `application/protobuf`. The payload is the same `ServerData` protobuf the `calypso` decoder publishes under its own `--zenoh`.
+Every mode publishes a Zenoh `put` with `NER_DATA/{topic}` as the key expression, encoded `application/protobuf`. The payload is the same `ServerData` protobuf the `calypso` decoder publishes.
 
 `--zenoh-conf FILE` (or `CALYPSO_ZENOH_CONF`, matching the main `calypso` binary) loads a JSON5 Zenoh config; omit it and the Zenoh defaults are used, so no conf file is needed to get running.
 
