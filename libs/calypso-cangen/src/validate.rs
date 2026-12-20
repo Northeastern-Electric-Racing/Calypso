@@ -75,12 +75,52 @@ pub enum CANSpecError {
     InvalidTopicName(String),
 
     #[error(
+        "Encodable message {0} (key {1}) has topic {2}. Encodable message topics must be of the form `{CMD_STATE_PREFIX}/{1}/<field>`."
+    )]
+    EncodableTopicConvention(String, String, String),
+
+    #[error(
+        "Message {0} has topic {1}, but is not encodable (no key). Only encodable messages may publish under `{CMD_STATE_PREFIX}/`."
+    )]
+    CmdStateTopicNotEncodable(String, String),
+
+    #[error(
+        "Encodable message {0} has key {1}, which contains illegal characters. Keys must be non-empty and may not contain any of `/*$?#`."
+    )]
+    KeyIllegalChars(String, String),
+
+    #[error(
         "Message {0} CAN ID {1} is too large.  Did you mean to use an extended ID (is_ext=true) ?"
     )]
     CanIdTooLarge(String, String),
 
     #[error(transparent)] // Pass-through for IO error
     IOError(#[from] std::io::Error),
+}
+
+/// Topic prefix for the state of encodable (command) messages: `CMD_STATE/<key>/<field>`
+pub const CMD_STATE_PREFIX: &str = "CMD_STATE";
+
+/// Whether `key` is usable as a single Zenoh key expression chunk (commands arrive on `NER_CMD/<key>/REQ`)
+fn is_valid_key(key: &str) -> bool {
+    !key.is_empty() && !key.chars().any(|c| "/*$?#".contains(c))
+}
+
+/// Whether `topic` is `CMD_STATE/<key>/<field>`, with a single non-empty `<field>` segment
+fn follows_cmd_state_convention(key: &str, topic: &str) -> bool {
+    topic
+        .strip_prefix(CMD_STATE_PREFIX)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.strip_prefix(key))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|field| !field.is_empty() && !field.contains('/'))
+}
+
+/// Whether `topic` is in the `CMD_STATE/` namespace
+fn is_cmd_state_topic(topic: &str) -> bool {
+    topic
+        .strip_prefix(CMD_STATE_PREFIX)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /**
@@ -207,6 +247,16 @@ fn validate_msg(
                 _errors.push(CANSpecError::CanIdTooLarge(
                     _msg.desc.clone(),
                     _msg.id.clone(),
+                ));
+            }
+
+            // Check encodable message key is a valid single topic segment
+            if let Some(ref _key) = _msg.key
+                && !is_valid_key(_key)
+            {
+                _errors.push(CANSpecError::KeyIllegalChars(
+                    _msg.desc.clone(),
+                    _key.clone(),
                 ));
             }
 
@@ -337,6 +387,24 @@ fn validate_msg(
                     _errors.push(CANSpecError::InvalidTopicName(_field.name.clone()));
                 }
 
+                // Check encodable messages follow `CMD_STATE/<key>/<field>`, and only they use `CMD_STATE/`
+                match _msg.key {
+                    Some(ref _key) if !follows_cmd_state_convention(_key, &_field.name) => {
+                        _errors.push(CANSpecError::EncodableTopicConvention(
+                            _msg.desc.clone(),
+                            _key.clone(),
+                            _field.name.clone(),
+                        ));
+                    }
+                    None if is_cmd_state_topic(&_field.name) => {
+                        _errors.push(CANSpecError::CmdStateTopicNotEncodable(
+                            _msg.desc.clone(),
+                            _field.name.clone(),
+                        ));
+                    }
+                    _ => {}
+                }
+
                 _topics.insert(_field.name.clone());
             }
 
@@ -365,6 +433,12 @@ fn validate_msg(
                         _msg.desc.clone(),
                     ));
                 }
+                if is_cmd_state_topic(&_field.name) {
+                    _errors.push(CANSpecError::CmdStateTopicNotEncodable(
+                        _msg.desc.clone(),
+                        _field.name.clone(),
+                    ));
+                }
                 _topics.insert(_field.name.clone());
             }
         }
@@ -375,5 +449,50 @@ fn validate_msg(
         Ok(())
     } else {
         Err(_errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmd_state_convention() {
+        assert!(follows_cmd_state_convention("MC", "CMD_STATE/MC/State"));
+        assert!(follows_cmd_state_convention(
+            "eFuse_MC",
+            "CMD_STATE/eFuse_MC/A"
+        ));
+        assert!(follows_cmd_state_convention("Fan", "CMD_STATE/Fan/Duty{1}"));
+
+        assert!(!follows_cmd_state_convention(
+            "MC",
+            "Calypso/Bidir/State/MC/A"
+        ));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATE/MC"));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATE/MC/"));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATE/MC/A/B"));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATE/MCX/A"));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATE/Other/A"));
+        assert!(!follows_cmd_state_convention("MC", "CMD_STATEX/MC/A"));
+        assert!(!follows_cmd_state_convention(
+            "MC",
+            "NER_DATA/CMD_STATE/MC/A"
+        ));
+    }
+
+    #[test]
+    fn cmd_state_namespace() {
+        assert!(is_cmd_state_topic("CMD_STATE/MC/A"));
+        assert!(!is_cmd_state_topic("CMD_STATEX/MC/A"));
+        assert!(!is_cmd_state_topic("BMS/CMD_STATE/A"));
+    }
+
+    #[test]
+    fn key_chars() {
+        assert!(is_valid_key("eFuse_Dashboard"));
+        assert!(!is_valid_key(""));
+        assert!(!is_valid_key("eFuses/MC"));
+        assert!(!is_valid_key("MC*"));
     }
 }

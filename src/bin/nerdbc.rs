@@ -96,7 +96,6 @@ fn main() {
             key: None,
             is_ext: None,
             sim_freq: None,
-            clients: None,
             bidir_mode: definition_rs::BidirMode::Broadcast,
         });
     }
