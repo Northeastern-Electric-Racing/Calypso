@@ -6,4 +6,5 @@ pub mod proto;
 
 pub mod imd_poll;
 
+pub mod mqtt_handler;
 pub mod zenoh_handler;

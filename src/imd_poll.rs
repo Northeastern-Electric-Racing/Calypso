@@ -123,13 +123,13 @@ pub async fn imd_poll_main(
     cancel_token: CancellationToken,
     can_send: mpsc::Sender<CanFrame>,
     mut can_recv: mpsc::Receiver<CanDataFrame>,
-    data_send: mpsc::Sender<(String, ServerData)>,
+    mqtt_send: mpsc::Sender<(String, ServerData)>,
 ) {
     debug!("Starting IMD manager");
     // send/recieve cyclically
     // pub frame
     // recv frame
-    // pub data
+    // pub mqtt
 
     // pre-compute starter ID
     let id: Id = socketcan::StandardId::new(0x22).expect("Tf").into();
@@ -167,8 +167,8 @@ pub async fn imd_poll_main(
 
                 let mut data = val.data().to_owned();
                 let to_send = SENDABLES[curr_idex].convert(&mut data);
-                if let Err(err) = data_send.send(to_send).await {
-                    warn!("Could not send data message from IMD {}", err);
+                if let Err(err) = mqtt_send.send(to_send).await {
+                    warn!("Could not send MQTT message from IMD {}", err);
                 }
 
                 // we can now send the next message on the next loop

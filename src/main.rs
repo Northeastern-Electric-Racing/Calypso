@@ -9,6 +9,7 @@ use calypso::{
     decode_data::DECODE_FUNCTION_MAP,
     encode_data::{ENCODABLE_KEY_LIST, ENCODE_FUNCTION_MAP},
     imd_poll::imd_poll_main,
+    mqtt_handler::{poll_stub, publish_stub, siren_creator},
     proto::{
         command_data::CommandData,
         serverdata::{self, ServerData},
@@ -37,6 +38,15 @@ struct CalypsoArgs {
     #[arg(short = 'e', long, env = "CALYPSO_CAN_ENCODE")]
     encode: bool,
 
+    /// The host url of the siren, including port and excluding protocol prefix
+    #[arg(
+        short = 'u',
+        long,
+        env = "CALYPSO_SIREN_HOST_URL",
+        default_value = "localhost:1883"
+    )]
+    siren_host_url: String,
+
     /// The `SocketCAN` interface port
     #[arg(
         short = 'c',
@@ -46,9 +56,13 @@ struct CalypsoArgs {
     )]
     socketcan_iface: String,
 
-    /// Whether to enable IMD
-    #[arg(long, env = "CALYPSO_IMD")]
+    /// Whether to use
+    #[arg(long, env = "CALYPSO_CAN_ENCODE")]
     imd: bool,
+
+    /// Use Zenoh instead of MQTT -- will eventually become default
+    #[arg(short = 'z', long, env = "CALYPSO_ZENOH")]
+    zenoh: bool,
 
     /// Zenoh conf file
     #[arg(long, env = "CALYPSO_ZENOH_CONF", default_value_os = "./zenoh.json5")]
@@ -59,12 +73,14 @@ struct CalypsoArgs {
  * Reads the can socket and publishes the data to siren channel
  * `can_interface`: the socketcan interface to bind to
  * `send_to_siren`: the channel to send protobuf messages to
+ * `alt_send_to_siren`: the channel to send priority queue alt messages to
  * `send_over_can`: can messages to be sent over CAN
  */
 async fn can_manager(
     token: CancellationToken,
     can_interface: String,
     main_send_to_siren: Sender<(String, ServerData)>,
+    alt_send_to_siren: Option<Sender<(String, ServerData)>>,
     send_raw_can: Option<Sender<CanDataFrame>>,
     mut send_over_can: Receiver<CanFrame>,
 ) {
@@ -83,7 +99,7 @@ async fn can_manager(
     //     .expect("Cant set timestamping flags");
 
     // the rate variables, updated every 3 seconds to the user
-    let mut msg_cnt: u64 = 0u64;
+    let mut mqtt_cnt: u64 = 0u64;
     let mut frame_cnt: u64 = 0u64;
     let mut disp_interval = tokio::time::interval(Duration::from_secs(3));
     let mut time_interval = tokio::time::Instant::now();
@@ -98,7 +114,7 @@ async fn can_manager(
                 match res {
                     Ok((frame, time)) => {
                         frame_cnt += 1;
-                        pub_frame(frame, time, &main_send_to_siren, send_raw_can.as_ref(), &mut msg_cnt).await;
+                        pub_frame(frame, time, &main_send_to_siren, alt_send_to_siren.as_ref(), send_raw_can.as_ref(), &mut mqtt_cnt, ).await;
                     },
                     Err(err) => {
                         warn!("CAN Socket failure: {}", err);
@@ -112,12 +128,12 @@ async fn can_manager(
                 }
             },
             _ = disp_interval.tick() => {
-                info!("{:.3} msgs/sec and {:.3} frames/sec", (msg_cnt as f64
+                info!("{:.3} msgs/sec and {:.3} frames/sec", (mqtt_cnt as f64
                 / (tokio::time::Instant::now() - time_interval).as_millis() as f64) * 1000f64,
                 (frame_cnt as f64 / (tokio::time::Instant::now() - time_interval).as_millis() as f64) * 1000f64);
                 time_interval = tokio::time::Instant::now();
                 frame_cnt = 0;
-                msg_cnt = 0;
+                mqtt_cnt = 0;
             }
         }
     }
@@ -127,12 +143,14 @@ async fn can_manager(
  * Handles reception of a frame or error
  * frame: the frame
  * `main_send`: the siren receiver
- * cnt: a variable incremented per message sent over `main_send`
+ * `alt_send`: the priority siren receiver
+ * cnt: a variable incremented per MQTT message sent over `main_send`
  */
 async fn pub_frame(
     frame: CanFrame,
     timestamp: SystemTime,
     main_send: &Sender<(String, ServerData)>,
+    alt_send: Option<&Sender<(String, ServerData)>>,
     raw_send: Option<&Sender<CanDataFrame>>,
     cnt: &mut u64,
 ) {
@@ -155,7 +173,12 @@ async fn pub_frame(
             trace!("RECVED message with ID: {:#01x}", id);
             match DECODE_FUNCTION_MAP.get(&id) {
                 Some(func) => func(data),
-                None => vec![DecodeData::new(vec![id as f32], "Calypso/Unknown", "ID")],
+                None => vec![DecodeData::new(
+                    vec![id as f32],
+                    "Calypso/Unknown",
+                    "ID",
+                    None,
+                )],
             }
         }
         // CanRemoteFrame
@@ -165,6 +188,7 @@ async fn pub_frame(
                 vec![remote_frame.raw_id() as f32],
                 "Calypso/Events/RemoteFrame",
                 "id",
+                None,
             )]
         }
         // CanErrorFrame
@@ -188,19 +212,32 @@ async fn pub_frame(
                 vec![error_index],
                 "Calypso/Events/ErrorFrame",
                 "CanError enum",
+                None,
             )]
         }
     };
     // TODO switch to hardware timestamps
     let timestamp = timestamp.duration_since(UNIX_EPOCH).unwrap().as_micros() as u64;
 
-    // Convert decoded CAN to Protobuf and publish over Zenoh
+    // Convert decoded CAN to Protobuf and publish over MQTT
     for data in &decoded_data {
         *cnt += 1;
         let mut payload = serverdata::ServerData::new();
         payload.unit.clone_from(&data.unit);
         payload.values.clone_from(&data.value);
         payload.time_us = timestamp;
+
+        if let Some(alt_send) = alt_send
+            && let Some(clients) = &data.clients
+            && clients.first().unwrap_or(&0) == &1882
+        {
+            match alt_send.send((data.topic.clone(), payload.clone())).await {
+                Ok(()) => trace!("Sent a CAN message to SIREN manager alt"),
+                Err(err) => {
+                    warn!("Could not send CAN message to SIREN manager alt: {}", err);
+                }
+            }
+        }
 
         match main_send.send((data.topic.clone(), payload)).await {
             Ok(()) => trace!("Sent a CAN message to SIREN manager"),
@@ -210,9 +247,9 @@ async fn pub_frame(
 }
 
 /**
- * Thread to manage bidirectionality, both sending can messages and receiving command messages from respective channels
+ * Thread to manage bidirectionality, both sending can messages and receiving MQTT messages from respective channels
  * `can_push_send`: the channel to send out CAN messages
- * `siren_recv`: the command messages to receive
+ * `siren_recv`: the MQTT messages to receive
  * encode: actually sends out the CAN messages
  */
 async fn bidir_manager(
@@ -248,7 +285,7 @@ async fn bidir_manager(
                 }
             }
             Some(msg) = siren_recv.recv() => {
-                if let Some(packet) = parse_cmd_msg(msg, &mut send_map) { match can_push_send.send(packet).await {
+                if let Some(packet) = parse_msg(msg, &mut send_map) { match can_push_send.send(packet).await {
                 Ok(()) => (),
                 Err(err) => warn!("Error sending can command to can manager {}", err),
                 } }
@@ -302,22 +339,17 @@ async fn release_commands(send_map: &HashMap<u32, EncodeData>, can_push_send: &S
 }
 
 /**
- * Helper function to parse a command message to create the corresponding bidir update
- * msg: The raw command message (topic, payload)
+ * Helper function to parse a MQTT message to create the corresponding bidir update
+ * msg: The raw MQTT message
  * `send_map`: The map of CAN IDs and encodable data to modify
  *
  * Will return the can frame to send immediately, if available
  */
-fn parse_cmd_msg(
+fn parse_msg(
     msg: (String, CommandData),
     send_map: &mut HashMap<u32, EncodeData>,
 ) -> Option<CanFrame> {
-    // topics are of the form `NER_CMD/{key}/REQ`
-    let key = if let Some(key) = msg
-        .0
-        .strip_prefix("NER_CMD/")
-        .and_then(|rest| rest.strip_suffix("/REQ"))
-    {
+    let key = if let Some(key) = msg.0.split('/').next_back() {
         key.to_owned()
     } else {
         warn!("Could not parse the key value in {}", msg.0);
@@ -384,7 +416,7 @@ async fn main() {
     let task_tracker = TaskTracker::new();
     let token = CancellationToken::new();
 
-    // a channel to give protobuf messages to be sent out over Zenoh
+    // a channel to give protobuf messages to be sent out over MQTT
     let (decoder_send, decoder_recv) = mpsc::channel::<(String, ServerData)>(500);
 
     // a channel to hijack certain raw CAN messages, right now only used for IMD
@@ -406,14 +438,23 @@ async fn main() {
         (None, None)
     };
 
-    let zenoh =
-        ZenohProcessor::new(token.clone(), decoder_recv, siren_recv_send, cli.zenoh_conf).await;
-    task_tracker.spawn(zenoh.process_zenoh());
+    if cli.zenoh {
+        let zenoh =
+            ZenohProcessor::new(token.clone(), decoder_recv, siren_recv_send, cli.zenoh_conf).await;
+        task_tracker.spawn(zenoh.process_zenoh());
+    } else {
+        // the actual client and eventloop handlers
+        let main_broker = siren_creator(cli.siren_host_url, "Calypso-Decoder".to_string()).await;
+
+        task_tracker.spawn(poll_stub(token.clone(), main_broker.1, siren_recv_send));
+        task_tracker.spawn(publish_stub(token.clone(), main_broker.0, decoder_recv));
+    }
 
     task_tracker.spawn(can_manager(
         token.clone(),
         cli.socketcan_iface,
         decoder_send.clone(),
+        None,
         can_decoder_send,
         can_push_recv,
     ));

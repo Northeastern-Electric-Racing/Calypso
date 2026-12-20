@@ -4,7 +4,7 @@ use crate::proto::serverdata;
 use protobuf::Message;
 use zenoh::{Session, bytes::Encoding};
 
-/// Encode a `ServerData` payload and put it on `session` under `NER_DATA/{topic}`. Returns
+/// Encode a `ServerData` payload and put it on `session` under `topic`. Returns
 /// the timestamp (microseconds since UNIX epoch) embedded in the payload.
 pub async fn publish_data(
     session: &Session,
@@ -24,7 +24,7 @@ pub async fn publish_data(
         .map_err(|e| format!("serialize: {e}"))?;
 
     session
-        .put(format!("NER_DATA/{topic}"), bytes)
+        .put(topic, bytes)
         .encoding(Encoding::APPLICATION_PROTOBUF)
         .await
         .map_err(|e| format!("publish: {e}"))?;
