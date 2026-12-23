@@ -26,13 +26,11 @@ fn main() {
                 .expect("Must provide node name as one isnt found"))
             .clone(),
         };
-        let mut idex = 0;
         let mut points = Vec::new();
         let mut fields = Vec::new();
 
-        for signal in message.signals {
+        for (idex, signal) in message.signals.into_iter().enumerate() {
             // idex 1 indexed
-            idex += 1;
             let formatter = if (signal.factor - 1.0).abs() < 0.001 {
                 None
             } else {
