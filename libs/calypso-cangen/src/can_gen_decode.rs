@@ -16,12 +16,7 @@ pub fn gen_decoder_fn(msg: &mut CANMsg) -> ProcMacro2TokenStream {
     let result_len: usize = msg
         .fields
         .iter()
-        .filter(|field| {
-            field
-                .values
-                .iter()
-                .all(|&value| msg.points[value - 1].parse.unwrap_or(true))
-        })
+        .filter(|field| msg.points[field.value - 1].parse.unwrap_or(true))
         .count();
     // Generate local variables for each CANPoint in the Message
     let point_decoders = msg
@@ -63,41 +58,15 @@ pub fn gen_decoder_fn(msg: &mut CANMsg) -> ProcMacro2TokenStream {
  *  Function to generate `DecodeData` struct for decoding a `NetField`
  */
 fn gen_decoder_field(field: &mut NetField, points: &mut [CANPoint]) -> ProcMacro2TokenStream {
-    // First, check that all of the correlated points are to be parsed
-    // If not, return a blank TokenStream
-    if !field
-        .values
-        .iter()
-        .map(|value| points[value - 1].parse.unwrap_or(true))
-        .fold(true, |mut acc, p| {
-            acc &= p;
-            acc
-        })
-    {
+    // Skip fields whose point is not parsed
+    if !points[field.value - 1].parse.unwrap_or(true) {
         return quote! {};
     }
-    // Otherwise, construct TokenStream as normal
 
     let unit = field.unit.clone();
 
-    // Construct comma-separated list of relevant points
-    let values = field
-        .values
-        .iter()
-        .map(|value| {
-            if points[value - 1].parse.unwrap_or(true) {
-                let val_point = format_ident!("point_{}", value);
-                quote! { #val_point, }
-            } else {
-                quote! {}
-            }
-        })
-        .collect::<Vec<ProcMacro2TokenStream>>()
-        .into_iter()
-        .fold(ProcMacro2TokenStream::new(), |mut acc, ts| {
-            acc.extend(ts);
-            acc
-        });
+    // The point carrying this field's value
+    let value = format_ident!("point_{}", field.value);
 
     // In-topic name handling
     // Use regex to parse point indices from field name
@@ -137,7 +106,7 @@ fn gen_decoder_field(field: &mut NetField, points: &mut [CANPoint]) -> ProcMacro
 
     quote! {
         result.push(
-            DecodeData::new(vec![#values],
+            DecodeData::new(#value,
                 #topic,
                 #unit)
         );

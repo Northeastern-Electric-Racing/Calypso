@@ -350,14 +350,13 @@ fn validate_msg(
 
             for _field in _msg.fields {
                 // Check that field doesn't reference any OoB points
-                for _value in _field.values {
-                    if _value == 0 || _value > _msg.points.len() {
-                        _errors.push(CANSpecError::FieldValueOutOfBounds(
-                            _field.name.clone(),
-                            _value,
-                            _msg.points.len(),
-                        ));
-                    }
+
+                if _field.value == 0 || _field.value > _msg.points.len() {
+                    _errors.push(CANSpecError::FieldValueOutOfBounds(
+                        _field.name.clone(),
+                        _field.value,
+                        _msg.points.len(),
+                    ));
                 }
 
                 // Check that field name doesn't reference any OoB points

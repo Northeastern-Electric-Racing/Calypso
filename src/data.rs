@@ -4,7 +4,7 @@ use std::fmt;
  * Wrapper Class for Data coming off the car
  */
 pub struct DecodeData {
-    pub value: Vec<f32>,
+    pub value: f32,
     pub topic: String,
     pub unit: String,
 }
@@ -35,7 +35,7 @@ impl DecodeData {
      * @param topic: the topic of the data
      */
     #[must_use]
-    pub fn new(value: Vec<f32>, topic: &str, unit: &str) -> Self {
+    pub fn new(value: f32, topic: &str, unit: &str) -> Self {
         Self {
             value,
             topic: topic.to_string(),
