@@ -27,7 +27,6 @@ schemars = "1.2.1"
 definition-rs = { path = "./Odyssey-Definitions/definition-rs"}
 calypso-cangen = { path = "./libs/calypso-cangen" }
 daedalus = { path = "./libs/daedalus" }
-rumqttc = "0.25.0"
 protobuf = "3.7.2"
 protobuf-codegen = "3.7.2"
 clap = { version = "4.5.43", features = ["derive", "env"] }
@@ -39,14 +38,10 @@ tracing-subscriber = { version = "0.3.19", features = ["ansi", "env-filter"] }
 zenoh = "1.9.0"
 
 [dependencies]
-rumqttc.workspace = true
-protobuf-codegen.workspace = true
 protobuf.workspace = true
 bitstream-io = "4.5.0"
 clap.workspace = true
-regex = { workspace = true }
 phf = { version = "0.13.1", features = ["macros"] }
-calypso-cangen.workspace = true
 daedalus.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
@@ -58,12 +53,10 @@ serde_json.workspace = true
 schemars.workspace = true
 num_enum = "0.7.5"
 zenoh.workspace = true
+definition-rs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan = { version = "3.6.1", features = ["tokio"] }
-
-definition-rs.workspace = true
-
 
 [build-dependencies]
 protobuf-codegen.workspace = true

@@ -14,7 +14,7 @@ use crate::proto::{
 
 /// The chief processor of incoming zenoh data, this handles
 /// - zenoh state
-/// - reception via mqtt and subsequent parsing
+/// - reception of commands and subsequent parsing
 ///   Takes in many channels:
 /// - `zenoh_sender_rx`: A receiver of any messages, it then publishes them
 /// - `zenoh_recv_tx`: Optional, a sender of all zenoh messages, if None no messages sent
@@ -31,8 +31,8 @@ impl ZenohProcessor {
     ///  Panics if zenoh conf invalid
     pub async fn new(
         cancel_token: CancellationToken,
-        mqtt_sender_rx: Receiver<(String, ServerData)>,
-        mqtt_recv_tx: Option<Sender<(String, CommandData)>>,
+        zenoh_sender_rx: Receiver<(String, ServerData)>,
+        zenoh_recv_tx: Option<Sender<(String, CommandData)>>,
         conf_path: PathBuf,
     ) -> ZenohProcessor {
         zenoh::init_log_from_env_or("info");
@@ -43,18 +43,18 @@ impl ZenohProcessor {
 
         ZenohProcessor {
             cancel_token,
-            zenoh_sender_rx: mqtt_sender_rx,
-            zenoh_recv_tx: mqtt_recv_tx,
+            zenoh_sender_rx,
+            zenoh_recv_tx,
             session,
         }
     }
 
-    fn convert_to_mqtt(sample: &zenoh::sample::Sample) -> Option<CommandData> {
+    fn convert_to_command(sample: &zenoh::sample::Sample) -> Option<CommandData> {
         command_data::CommandData::parse_from_reader(&mut sample.payload().reader()).ok()
     }
 
     async fn handle_recv(&self, sample: Sample) {
-        let Some(msg) = Self::convert_to_mqtt(&sample) else {
+        let Some(msg) = Self::convert_to_command(&sample) else {
             warn!("Could not deserialize Zenoh incoming!");
             return;
         };
@@ -65,16 +65,16 @@ impl ZenohProcessor {
         }
     }
 
-    /// This handles the reception of mqtt messages, will not return
+    /// This handles the reception of command messages and publishing of data, will not return
     /// # Panics
     ///  Panics if subscription fails
     pub async fn process_zenoh(mut self) {
-        debug!("Subscribing to siren, all topics");
+        debug!("Subscribing to commands on siren");
         let subscriber = self
             .session
-            .declare_subscriber("Calypso/Bidir/Command/**")
+            .declare_subscriber("NER_CMD/*/REQ")
             .await
-            .expect("Could not subscribe to MQTT");
+            .expect("Could not subscribe to commands");
 
         loop {
             tokio::select! {
@@ -92,7 +92,7 @@ impl ZenohProcessor {
                         continue;
                     };
 
-                    if let Err(err)= self.session.put(sendable.0, bytes).encoding(Encoding::APPLICATION_PROTOBUF).await {
+                    if let Err(err)= self.session.put(format!("NER_DATA/{}", sendable.0), bytes).encoding(Encoding::APPLICATION_PROTOBUF).await {
                         warn!("Error sending zenoh message: {}", err);
                     }
                 }
