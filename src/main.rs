@@ -155,14 +155,14 @@ async fn pub_frame(
             trace!("RECVED message with ID: {:#01x}", id);
             match DECODE_FUNCTION_MAP.get(&id) {
                 Some(func) => func(data),
-                None => vec![DecodeData::new(vec![id as f32], "Calypso/Unknown", "ID")],
+                None => vec![DecodeData::new(id as f32, "Calypso/Unknown", "ID")],
             }
         }
         // CanRemoteFrame
         CanFrame::Remote(remote_frame) => {
             // Send frame ID for Remote
             vec![DecodeData::new(
-                vec![remote_frame.raw_id() as f32],
+                remote_frame.raw_id() as f32,
                 "Calypso/Events/RemoteFrame",
                 "id",
             )]
@@ -185,7 +185,7 @@ async fn pub_frame(
                 CanError::Unknown(_) => 10.0,
             };
             vec![DecodeData::new(
-                vec![error_index],
+                error_index,
                 "Calypso/Events/ErrorFrame",
                 "CanError enum",
             )]
@@ -199,7 +199,7 @@ async fn pub_frame(
         *cnt += 1;
         let mut payload = serverdata::ServerData::new();
         payload.unit.clone_from(&data.unit);
-        payload.values.clone_from(&data.value);
+        payload.values = vec![data.value];
         payload.time_us = timestamp;
 
         match main_send.send((data.topic.clone(), payload)).await {

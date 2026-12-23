@@ -82,7 +82,7 @@ fn main() {
             fields.push(NetField {
                 name: format!("{node_name}/{}/{}", message.name, signal.name),
                 unit: signal.unit.clone(),
-                values: vec![idex],
+                value: idex,
                 doc: String::new(),
                 desc: None,
             });

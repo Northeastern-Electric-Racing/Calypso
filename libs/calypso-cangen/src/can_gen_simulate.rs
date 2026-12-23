@@ -54,12 +54,8 @@ pub fn gen_simulate_netfield(
     points: &[CANPoint],
     msg: &CANMsg,
 ) -> ProcMacro2TokenStream {
-    // Check if all associated CANPoints have sim values
-    if field
-        .values
-        .iter()
-        .any(|&idx| points[idx - 1].sim.is_none())
-    {
+    // Check that the associated CANPoint has a sim value
+    if points[field.value - 1].sim.is_none() {
         return quote! {};
     }
 
@@ -99,10 +95,8 @@ pub fn gen_simulate_netfield(
     token_pts_val_buffer.extend(quote! {
         let mut vec_points: Vec<SimPoint> = Vec::new();
     });
-    for idx in &field.values {
-        token_pts_val_buffer.extend(gen_sim_point(&points[*idx - 1]));
-        token_pts_val_buffer.extend(quote! { vec_points.push(__new_point); });
-    }
+    token_pts_val_buffer.extend(gen_sim_point(&points[field.value - 1]));
+    token_pts_val_buffer.extend(quote! { vec_points.push(__new_point); });
 
     let token_id = &msg.id;
     let token_simfreq = &msg.sim_freq;
