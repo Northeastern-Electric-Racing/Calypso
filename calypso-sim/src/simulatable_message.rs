@@ -3,6 +3,8 @@
 // `simulate_data.rs`) builds one `SimComponent` per simulated topic from the CAN
 // spec. Some fields mirror the spec but are never read, hence the dead_code allow.
 
+use crate::proto::serverdata::server_data::Data;
+use definition_rs::Type;
 use rand::prelude::*;
 use std::time::Instant;
 
@@ -32,6 +34,8 @@ pub struct SimPoint {
     pub endianness: Option<String>,
     pub default: Option<f32>,
     pub ieee754_f32: Option<bool>,
+    /// The type published for this point: an int point publishes its value rounded
+    pub r#type: Type,
     pub value: SimValue,
 }
 
@@ -75,10 +79,11 @@ impl SimComponent {
         topic_values_inject(self)
     }
 
-    /// The current value of each point, in order.
+    /// The current typed value to publish. A component carries exactly one value
+    /// point (`ServerData` is single-valued); `None` only if it was built empty.
     #[must_use]
-    pub fn values(&self) -> Vec<f32> {
-        self.points.iter().map(SimPoint::get_value).collect()
+    pub fn data(&self) -> Option<Data> {
+        self.points.first().map(SimPoint::data)
     }
 
     pub fn update(&mut self) {
@@ -105,6 +110,16 @@ impl SimPoint {
     #[must_use]
     pub fn get_value(&self) -> f32 {
         self.value.get_value()
+    }
+
+    /// The current value as the point's type. Int points round (saturating at
+    /// the i32 bounds), since range simulation walks in floats.
+    #[must_use]
+    pub fn data(&self) -> Data {
+        match self.r#type {
+            Type::Float => Data::ValF(self.get_value()),
+            Type::Int => Data::ValI(self.get_value().round() as i32),
+        }
     }
 
     fn update(&mut self) {

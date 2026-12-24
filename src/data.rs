@@ -1,27 +1,46 @@
-use std::fmt;
+use crate::proto::{command_data, serverdata};
+
+#[derive(Debug, Copy, Clone)]
+pub enum ValueType {
+    Int(i32),
+    Float(f32),
+}
+
+impl std::fmt::Display for ValueType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ValueType::Int(i) => write!(f, "{i}"),
+            ValueType::Float(v) => write!(f, "{v}"),
+        }
+    }
+}
+
+impl From<ValueType> for serverdata::server_data::Data {
+    fn from(value: ValueType) -> Self {
+        match value {
+            ValueType::Int(i) => serverdata::server_data::Data::ValI(i),
+            ValueType::Float(f) => serverdata::server_data::Data::ValF(f),
+        }
+    }
+}
+
+impl From<command_data::command_data::Cmd> for ValueType {
+    fn from(value: command_data::command_data::Cmd) -> Self {
+        match value {
+            command_data::command_data::Cmd::ValF(f) => ValueType::Float(f),
+            command_data::command_data::Cmd::ValI(i) => ValueType::Int(i),
+        }
+    }
+}
 
 /**
  * Wrapper Class for Data coming off the car
  */
+#[derive(Debug)]
 pub struct DecodeData {
-    pub value: f32,
+    pub value: ValueType,
     pub topic: String,
     pub unit: String,
-}
-
-/**
- * Implementation for the format of the data for debugging purposes
- */
-impl fmt::Display for DecodeData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Overrides the string representation of the class.
-
-        write!(
-            f,
-            "topic: {}, value: {:#?}, unit: {}",
-            self.topic, self.value, self.unit
-        )
-    }
 }
 
 /**
@@ -35,7 +54,7 @@ impl DecodeData {
      * @param topic: the topic of the data
      */
     #[must_use]
-    pub fn new(value: f32, topic: &str, unit: &str) -> Self {
+    pub fn new(value: ValueType, topic: &str, unit: &str) -> Self {
         Self {
             value,
             topic: topic.to_string(),
@@ -47,25 +66,11 @@ impl DecodeData {
 /**
  * Wrapper Class for data going into the car
  */
+#[derive(Debug)]
 pub struct EncodeData {
     pub value: Vec<u8>,
     pub id: u32,
     pub is_ext: bool,
-}
-
-/**
- * Implementation for the format of the data for debugging purposes
- */
-impl fmt::Display for EncodeData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Overrides the string representation of the class.
-
-        write!(
-            f,
-            "{}#{:?} (extended: {})",
-            self.id, self.value, self.is_ext
-        )
-    }
 }
 
 /**

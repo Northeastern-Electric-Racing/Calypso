@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::proto::serverdata::ServerData;
+use crate::proto::serverdata::server_data::Data;
 
 enum ImdScaling {
     Default,
@@ -39,7 +40,7 @@ impl ImdPacket {
 
         let mut payload = ServerData::new();
         payload.unit = self.unit.to_string();
-        payload.values = vec![send];
+        payload.data = Some(Data::ValF(send));
         payload.time_us = UNIX_EPOCH.elapsed().unwrap().as_micros() as u64;
 
         (self.topic.to_string(), payload)

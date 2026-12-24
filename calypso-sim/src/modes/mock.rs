@@ -147,8 +147,10 @@ async fn publish_due(components: &mut [SimComponent], admitted: &[bool], session
         }
         component.update();
         let topic = component.topic();
-        let values = component.values();
-        if let Err(e) = publish_data(session, &topic, &component.unit, &values).await {
+        let Some(data) = component.data() else {
+            continue;
+        };
+        if let Err(e) = publish_data(session, &topic, &component.unit, data).await {
             warn!("Mock publish failed for {topic}: {e}");
         }
     }

@@ -2,8 +2,10 @@
 //! two ways a bad spec hurts: a panic in the sampler, and a component that
 //! looks fine but publishes nonsense forever.
 
+use crate::proto::serverdata::server_data::Data;
 use crate::runtime_topic::{TopicSpec, ValueSpec, build};
 use crate::simulatable_message::SimValue;
+use definition_rs::Type;
 
 fn range(min: f32, max: f32, inc_min: f32, inc_max: f32) -> ValueSpec {
     ValueSpec::Range {
@@ -21,6 +23,14 @@ fn spec(topic: &str, sim_freq: f32, sim: ValueSpec) -> TopicSpec {
         unit: "V".to_string(),
         sim_freq,
         sim,
+        r#type: Type::Float,
+    }
+}
+
+fn int_spec(topic: &str, sim: ValueSpec) -> TopicSpec {
+    TopicSpec {
+        r#type: Type::Int,
+        ..spec(topic, 100.0, sim)
     }
 }
 
@@ -161,4 +171,36 @@ fn discrete_ceilings_short_of_one_fall_back_to_the_last_option() {
         value.update();
         assert_eq!(value.get_value(), 7.0);
     }
+}
+
+#[test]
+fn int_topics_publish_rounded_ints_and_float_topics_floats() {
+    // A range walks in floats; an int topic must still publish an int, rounded.
+    let int_range = build(int_spec("A/B", range(2.4, 2.4, 0.0, 0.0))).unwrap();
+    assert!(
+        matches!(int_range.data(), Some(Data::ValI(2))),
+        "int range got {:?}",
+        int_range.data()
+    );
+
+    let int_discrete = build(int_spec(
+        "A/B",
+        ValueSpec::Discrete {
+            options: vec![(3.0, 1.0)],
+        },
+    ))
+    .unwrap();
+    assert!(matches!(int_discrete.data(), Some(Data::ValI(3))));
+
+    let float_range = build(spec("A/B", 100.0, range(2.5, 2.5, 0.0, 0.0))).unwrap();
+    assert!(matches!(float_range.data(), Some(Data::ValF(f)) if (f - 2.5).abs() < f32::EPSILON));
+}
+
+#[test]
+fn int_topics_reject_fractional_options() {
+    // Rounding 0.5 and 1.5 would publish states the caller never listed
+    let fractional = ValueSpec::Discrete {
+        options: vec![(0.5, 1.0), (1.5, 1.0)],
+    };
+    assert!(build(int_spec("A/B", fractional)).is_err());
 }

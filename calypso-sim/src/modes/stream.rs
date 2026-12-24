@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::filter::{FilterMode, FilterTx};
-use crate::publish::{publish_data, resolve_values};
+use crate::publish::{Type, publish_data, resolve_value};
 use crate::runtime_topic::{self, AddError, NO_MOCK, SimCommandTx, TopicSpec};
 use crate::simulate_data::create_simulated_components;
 use zenoh::Session;
@@ -113,8 +113,9 @@ async fn handle_line(
 #[derive(Deserialize)]
 struct PublishParams {
     topic: String,
-    value: Option<f32>,
-    values: Option<Vec<f32>>,
+    value: Option<f64>,
+    #[serde(default)]
+    r#type: Type,
     unit: Option<String>,
 }
 
@@ -124,13 +125,13 @@ async fn handle_publish(id: Value, params: Value, session: &Session) -> Value {
         Err(e) => return error(id, ERR_INVALID_PARAMS, &format!("Invalid params: {e}")),
     };
 
-    let values = match resolve_values(p.value, p.values.as_deref()) {
-        Ok(vs) => vs,
+    let data = match resolve_value(p.value, p.r#type) {
+        Ok(d) => d,
         Err(e) => return error(id, ERR_INVALID_PARAMS, &e),
     };
 
     let unit = p.unit.unwrap_or_default();
-    match publish_data(session, &p.topic, &unit, &values).await {
+    match publish_data(session, &p.topic, &unit, data).await {
         Ok(ts_us) => ok(id, json!({"ts_us": ts_us})),
         Err(e) => error(id, ERR_INTERNAL, &format!("publish failed: {e}")),
     }

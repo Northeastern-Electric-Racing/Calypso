@@ -1,4 +1,4 @@
-use definition_rs::{CANMsg, CANPoint, NetField, Sim};
+use definition_rs::{CANMsg, CANPoint, NetField, Sim, Type};
 use proc_macro2::TokenStream as ProcMacro2TokenStream;
 use quote::quote;
 use regex::Regex;
@@ -186,10 +186,19 @@ fn gen_sim_point(point: &CANPoint) -> ProcMacro2TokenStream {
         .as_ref()
         .map_or_else(|| quote! { None }, |e| quote! { Some(#e) });
 
-    let default_tokens = point
-        .default
-        .as_ref()
-        .map_or_else(|| quote! { None }, |e| quote! { Some(#e) });
+    // The spec default is f64 so it can hold any i32 exactly; the sim walks in f32
+    let default_tokens = point.default.map_or_else(
+        || quote! { None },
+        |e| {
+            let e = e as f32;
+            quote! { Some(#e) }
+        },
+    );
+
+    let type_tokens = match point.r#type.unwrap_or_default() {
+        Type::Float => quote! { ::definition_rs::Type::Float },
+        Type::Int => quote! { ::definition_rs::Type::Int },
+    };
 
     let ieee_tokens = point
         .ieee754_f32
@@ -204,6 +213,7 @@ fn gen_sim_point(point: &CANPoint) -> ProcMacro2TokenStream {
             endianness: #endianness_tokens,
             default: #default_tokens,
             ieee754_f32: #ieee_tokens,
+            r#type: #type_tokens,
             value: __new_value,
         };
     });
