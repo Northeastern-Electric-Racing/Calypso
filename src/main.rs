@@ -5,15 +5,9 @@ use std::{
 };
 
 use calypso::{
-    data::{DecodeData, EncodeData},
-    decode_data::DECODE_FUNCTION_MAP,
-    encode_data::{ENCODABLE_KEY_LIST, ENCODE_FUNCTION_MAP},
-    imd_poll::imd_poll_main,
-    proto::{
-        command_data::CommandData,
-        serverdata::{self, ServerData},
-    },
-    zenoh_handler::ZenohProcessor,
+    data::{DecodeData, EncodeData}, decode_data::DECODE_FUNCTION_MAP, encode_data::{ENCODABLE_KEY_LIST, ENCODE_FUNCTION_MAP}, imd_poll::imd_poll_main, proto::{
+        command_data::CommandData, serverdata::{self, ServerData, server_data::Data},
+    }, zenoh_handler::ZenohProcessor,
 };
 use clap::Parser;
 use definition_rs::BidirMode;
@@ -199,7 +193,7 @@ async fn pub_frame(
         *cnt += 1;
         let mut payload = serverdata::ServerData::new();
         payload.unit.clone_from(&data.unit);
-        payload.values = vec![data.value];
+        payload.data = Some(Data::ValF(data.value));
         payload.time_us = timestamp;
 
         match main_send.send((data.topic.clone(), payload)).await {
