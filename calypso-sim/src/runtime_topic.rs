@@ -21,6 +21,7 @@
 //! {"options": [[1, 0.1], [2, 0.5], [7, 0.4]]}
 //! ```
 
+use definition_rs::Type;
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -132,6 +133,9 @@ pub struct TopicSpec {
     pub unit: String,
     pub sim_freq: f32,
     pub sim: ValueSpec,
+    /// Published type, `float` (default) or `int`. Int values are rounded on publish.
+    #[serde(default)]
+    pub r#type: Type,
 }
 
 /// How to make up a value each tick. Shape-disambiguated: `Range` needs all four
@@ -181,6 +185,16 @@ pub fn build(spec: TopicSpec) -> Result<SimComponent, String> {
         ));
     }
 
+    // Rounding would silently merge fractional options into the wrong state
+    if spec.r#type == Type::Int
+        && let ValueSpec::Discrete { options } = &spec.sim
+        && let Some((v, _)) = options.iter().find(|(v, _)| v.fract() != 0.0)
+    {
+        return Err(format!(
+            "option {v} is not a whole number, but `type` is int"
+        ));
+    }
+
     let value = build_value(spec.sim)?;
 
     let mut component = SimComponent {
@@ -195,6 +209,7 @@ pub fn build(spec: TopicSpec) -> Result<SimComponent, String> {
             // again — `update` gives up after 10 failed attempts and returns.
             default: None,
             ieee754_f32: None,
+            r#type: spec.r#type,
             value,
         }],
         points_intopic: None,

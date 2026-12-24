@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use definition_rs::Type;
 use serde::Deserialize;
 
 /// A scenario file: a set of named [`Action`]s keyed by name.
@@ -52,12 +53,14 @@ pub enum Step {
     /// Run another action by name — the composition/reuse primitive.
     Invoke(String),
 
-    /// Publish to `topic`. Exactly one of `value` (scalar) or `values` (array)
-    /// must be set; `unit` defaults to empty. This is validated at load.
+    /// Publish `value` to `topic`. `type` (`float` or `int`) defaults to float;
+    /// an int must be a whole number. `unit` defaults to empty. `value` is
+    /// optional here only so a missing one is reported clearly at load.
     Publish {
         topic: String,
-        value: Option<f32>,
-        values: Option<Vec<f32>>,
+        value: Option<f64>,
+        #[serde(default)]
+        r#type: Type,
         unit: Option<String>,
     },
 

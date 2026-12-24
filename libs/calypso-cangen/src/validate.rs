@@ -73,9 +73,7 @@ pub enum CANSpecError {
     )]
     PointFormatterTypeInt(usize, String),
 
-    #[error(
-        "Int point {0} of Message {1} has default {2}, which is not a whole number."
-    )]
+    #[error("Int point {0} of Message {1} has default {2}, which is not a whole number.")]
     PointIntDefaultNotWhole(usize, String, f64),
 
     #[error(

@@ -181,7 +181,10 @@ fn gen_decoder_point(index: usize, point: &mut CANPoint) -> ProcMacro2TokenStrea
             Type::Int => {
                 // Only an unsigned 32 bit point can exceed i32, so saturate it to i32::MAX
                 if point.signed != Some(true) && point.size == 32 {
-                    let point_label = point.name.clone().unwrap_or_else(|| format!("#{}", index + 1));
+                    let point_label = point
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("#{}", index + 1));
                     quote! {
                         let #point_name = ValueType::Int({
                             let raw = #read_func;

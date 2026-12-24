@@ -1,8 +1,9 @@
 //! Scenario logic that a refactor could silently break: the `untagged` step
 //! shape disambiguation, and the load-time validation (unknown/looping invokes,
-//! publish value-arity) that keeps replays terminating and well-formed.
+//! publish value/type checks) that keeps replays terminating and well-formed.
 
 use crate::keymap::{Prim, Step, flatten, parse_scenario, validate};
+use crate::proto::serverdata::server_data::Data;
 
 #[test]
 fn step_shapes_are_unambiguous() {
@@ -63,22 +64,64 @@ fn validate_rejects_duplicate_keys() {
 }
 
 #[test]
-fn validate_requires_exactly_one_of_value_or_values() {
-    let both =
-        parse_scenario(r#"{ "a": {"steps":[{"topic":"T","value":1.0,"values":[1.0]}]} }"#).unwrap();
-    assert!(
-        validate(&both).is_err(),
-        "value + values together must fail"
-    );
-
+fn validate_requires_a_value_valid_for_its_type() {
     let neither = parse_scenario(r#"{ "a": {"steps":[{"topic":"T"}]} }"#).unwrap();
     assert!(
         validate(&neither).is_err(),
-        "neither value nor values must fail"
+        "a publish with no value must fail"
     );
 
-    let ok = parse_scenario(r#"{ "a": {"steps":[{"topic":"T","values":[1.0,2.0]}]} }"#).unwrap();
-    assert!(validate(&ok).is_ok(), "values alone is valid");
+    // The old array form is gone with the repeated proto field
+    let array = parse_scenario(r#"{ "a": {"steps":[{"topic":"T","values":[1.0,2.0]}]} }"#).unwrap();
+    assert!(validate(&array).is_err(), "`values` alone must fail");
+
+    let fractional_int =
+        parse_scenario(r#"{ "a": {"steps":[{"topic":"T","value":1.5,"type":"int"}]} }"#).unwrap();
+    assert!(validate(&fractional_int).is_err(), "int must be whole");
+
+    let huge_int =
+        parse_scenario(r#"{ "a": {"steps":[{"topic":"T","value":3000000000,"type":"int"}]} }"#)
+            .unwrap();
+    assert!(validate(&huge_int).is_err(), "int must fit in i32");
+
+    let bad_type = parse_scenario(r#"{ "a": {"steps":[{"topic":"T","value":1,"type":"bool"}]} }"#);
+    assert!(bad_type.is_err(), "an unknown type must not parse");
+
+    let ok = parse_scenario(
+        r#"{ "a": {"steps":[{"topic":"T","value":1.5},{"topic":"U","value":2,"type":"int"}]} }"#,
+    )
+    .unwrap();
+    assert!(
+        validate(&ok).is_ok(),
+        "float default and whole int are valid"
+    );
+}
+
+#[test]
+fn flatten_publishes_the_requested_type() {
+    let scenario = parse_scenario(
+        r#"{ "a": {"steps":[{"topic":"F","value":2},{"topic":"I","value":2,"type":"int"}]} }"#,
+    )
+    .unwrap();
+    validate(&scenario).unwrap();
+
+    let mut prims = Vec::new();
+    flatten(&scenario, "a", &mut prims);
+    // `type` defaults to float even for a whole-number literal
+    assert!(
+        matches!(&prims[0], Prim::Publish { data: Data::ValF(f), .. } if (*f - 2.0).abs() < f32::EPSILON),
+        "got {prims:?}"
+    );
+    assert!(
+        matches!(
+            &prims[1],
+            Prim::Publish {
+                data: Data::ValI(2),
+                ..
+            }
+        ),
+        "got {prims:?}"
+    );
 }
 
 #[test]

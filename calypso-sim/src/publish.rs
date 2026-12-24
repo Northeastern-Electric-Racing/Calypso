@@ -1,6 +1,7 @@
 use std::time::UNIX_EPOCH;
 
-use crate::proto::serverdata;
+use crate::proto::serverdata::{self, server_data::Data};
+pub use definition_rs::Type;
 use protobuf::Message;
 use zenoh::{Session, bytes::Encoding};
 
@@ -10,13 +11,13 @@ pub async fn publish_data(
     session: &Session,
     topic: &str,
     unit: &str,
-    values: &[f32],
+    data: Data,
 ) -> Result<u64, String> {
     let timestamp = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_micros() as u64);
 
     let mut payload = serverdata::ServerData::new();
     payload.unit = unit.to_string();
-    payload.values = values.to_vec();
+    payload.data = Some(data);
     payload.time_us = timestamp;
 
     let bytes = payload
@@ -32,17 +33,36 @@ pub async fn publish_data(
     Ok(timestamp)
 }
 
-/// Resolve a publish request's `value`/`values` into the concrete values to send.
+/// Resolve a publish request's `value` and `type` into the typed value to send.
 ///
 /// One rule for every input path (scenario load, replay, and the stream RPC):
-/// exactly one of `value` (scalar) or `values` (array) must be set, and `values`
-/// must be non-empty. On violation returns a bare reason; callers add context.
-pub fn resolve_values(value: Option<f32>, values: Option<&[f32]>) -> Result<Vec<f32>, String> {
-    match (value, values) {
-        (Some(_), Some(_)) => Err("set exactly one of `value` or `values`, not both".into()),
-        (Some(v), None) => Ok(vec![v]),
-        (None, Some(vs)) if !vs.is_empty() => Ok(vs.to_vec()),
-        (None, Some(_)) => Err("`values` must be non-empty".into()),
-        (None, None) => Err("set `value` or `values`".into()),
+/// `value` must be set and finite, and when `type` is `int` it must be a whole
+/// number that fits in an i32. On violation returns a bare reason; callers add
+/// context.
+pub fn resolve_value(value: Option<f64>, ty: Type) -> Result<Data, String> {
+    let Some(v) = value else {
+        return Err("set `value` (the `values` array is no longer supported)".into());
+    };
+    if !v.is_finite() {
+        return Err(format!("`value` must be finite, got {v}"));
+    }
+    match ty {
+        Type::Float => Ok(Data::ValF(v as f32)),
+        Type::Int if v.fract() != 0.0 => Err(format!(
+            "`value` {v} is not a whole number, but `type` is int"
+        )),
+        Type::Int if v < f64::from(i32::MIN) || v > f64::from(i32::MAX) => {
+            Err(format!("`value` {v} does not fit in an int (i32)"))
+        }
+        Type::Int => Ok(Data::ValI(v as i32)),
+    }
+}
+
+/// Human-readable form of a published value, for log lines.
+#[must_use]
+pub fn describe_data(data: &Data) -> String {
+    match data {
+        Data::ValF(f) => format!("{f:.2}"),
+        Data::ValI(i) => format!("{i} (int)"),
     }
 }

@@ -48,7 +48,7 @@ Every mode publishes a Zenoh `put` with `NER_DATA/{topic}` as the key expression
 ## Topic filtering (live)
 
 The mock heartbeat publishes randomized values for every topic with a `sim_freq`
-in the CAN spec. `--enable-topic <REGEX>` / `--disable-topic <REGEX>` restrict
+in the CAN spec, typed as each point's `type` (int points publish rounded ints). `--enable-topic <REGEX>` / `--disable-topic <REGEX>` restrict
 that set (whitelist / blacklist, mutually exclusive), and the active set is
 logged whenever it changes.
 
@@ -134,6 +134,10 @@ The two value shapes:
 Discrete weights are relative and normalised, so `[[0,7],[1,3]]` and
 `[[0,0.7],[1,0.3]]` are the same distribution.
 
+Both shapes take an optional `type`: `"float"` (the default) or `"int"`. An int
+topic publishes its value rounded to a whole number, and a discrete int topic
+must list whole-number options. The stdin `add` command is float only.
+
 Rejected up front: a topic already being simulated (this is add-only, not an
 upsert — `remove` then `add` to change one), a `sim_freq` of zero or less (zero
 would publish on every 5 ms tick), a name containing `{}` (those need in-topic
@@ -175,14 +179,14 @@ Each **step** is one of three shapes, disambiguated purely by form (so there is 
 
 | Step | Shape | What it does |
 |---|---|---|
-| **Publish** | `{"topic": …, "value": N}` or `{"topic": …, "values": [...]}` | Publish to a topic. Exactly one of `value` / `values`; optional `unit`. |
+| **Publish** | `{"topic": …, "value": N}` | Publish a single value to a topic. Optional `type` (`"float"`, the default, or `"int"`) and `unit`. |
 | **Sleep** | `{"sleep_ms": N}` | Wait N milliseconds before the next step. |
 | **Invoke** | `"other_action"` (bare string) | Run another action's steps here — the reuse / composition primitive. |
 
 - **Interactive** (`--key-map FILE`): each action with a `key` fires on that keypress.
 - **Replay** (`--key-map FILE --play ACTION`): run `ACTION` to completion — following its invokes and `sleep_ms` waits — then exit. A replay program is just an action, so there is no separate script file.
 
-The scenario is validated at load: every publish sets exactly one of `value` / `values`, every invoke names an action that exists, the invoke graph must be acyclic (so replays always terminate), and no two actions may claim the same `key`.
+The scenario is validated at load: every publish sets a `value` valid for its `type` (an `int` must be a whole number that fits in an i32), every invoke names an action that exists, the invoke graph must be acyclic (so replays always terminate), and no two actions may claim the same `key`.
 
 ## Stream mode protocol (`--stream`)
 
@@ -191,7 +195,7 @@ JSON-RPC 2.0 over stdio — one request per line on stdin, one response per line
 ```jsonc
 // stdin
 {"jsonrpc":"2.0","id":1,"method":"publish","params":{"topic":"Wheel/Buttons/button_id","value":5}}
-{"jsonrpc":"2.0","id":2,"method":"publish","params":{"topic":"VCU/CarState/home_mode","values":[1,0]}}
+{"jsonrpc":"2.0","id":2,"method":"publish","params":{"topic":"VCU/CarState/home_mode","value":1,"type":"int"}}
 
 // stdout
 {"jsonrpc":"2.0","id":1,"result":{"ts_us":1735347123456789}}
@@ -201,10 +205,10 @@ JSON-RPC 2.0 over stdio — one request per line on stdin, one response per line
 
 | Method | Params | Result |
 |---|---|---|
-| `publish` | `{topic, value? \| values?, unit?}` | `{ts_us}` |
+| `publish` | `{topic, value, type?, unit?}` | `{ts_us}` |
 | `list_topics` | `{}` | `{topics: [{name, unit}, ...]}` |
 | `set_filter` | `{mode: "disable" \| "enable" \| "clear", patterns?}` | `{filter}` |
-| `add_topic` | `{topic, unit?, sim_freq, sim}` — needs `--mock` | `{topic}` |
+| `add_topic` | `{topic, unit?, sim_freq, sim, type?}` — needs `--mock` | `{topic}` |
 | `remove_topic` | `{topic}` — needs `--mock` | `{topic, removed}` |
 | `ping` | `{}` | `{ok: true}` |
 
@@ -223,11 +227,11 @@ cargo test
 
 | Layer | Where | What it checks |
 |---|---|---|
-| Unit — scenario | `src/tests/keymap.rs` | The fragile scenario logic: the serde `untagged` step-shape disambiguation (invoke / publish / sleep, by shape not order), and load-time validation — unknown or cyclic invokes are rejected, and publishes must set exactly one of `value` / `values`. |
+| Unit — scenario | `src/tests/keymap.rs` | The fragile scenario logic: the serde `untagged` step-shape disambiguation (invoke / publish / sleep, by shape not order), and load-time validation — unknown or cyclic invokes are rejected, and publishes must set a `value` valid for their `type`. |
 | Unit — CLI modes | `src/tests/cli.rs` | `run_mock` arbitration: heartbeat on by default, off under a foreground mode or `--list-topics`, forced on by explicit `--mock`. |
 | Unit — filter | `src/tests/filter.rs` | Whitelist / blacklist / no-filter selection, bad regexes rejected, and that an over-narrow whitelist silences the heartbeat rather than falling open. |
 | Unit — runtime topics | `src/tests/runtime_topic.rs` | That an unusable spec is rejected at build time rather than at the first publish tick — non-finite or over-wide range bounds (which would panic the sampler), a `sim_freq` of zero, `{}` in the name — and that discrete weights become the running ceilings `SimValue` expects, ending at exactly 1.0. |
-| Integration — stream | `tests/stream.rs` | Spawns the real `calypso-sim --stream` binary and checks the JSON-RPC contract: `list_topics` is non-empty and well-formed, `publish` requires exactly one of `value`/`values` (and a well-formed one returns a `ts_us`), and malformed requests get `-32601`/`-32600`. Also the runtime-topic lifecycle against a `--mock` sim — add, see it listed, remove — plus the rejections and the `--mock`-off error. |
+| Integration — stream | `tests/stream.rs` | Spawns the real `calypso-sim --stream` binary and checks the JSON-RPC contract: `list_topics` is non-empty and well-formed, `publish` rejects a missing `value` or one invalid for its `type` (and a well-formed float or int one returns a `ts_us`), and malformed requests get `-32601`/`-32600`. Also the runtime-topic lifecycle against a `--mock` sim — add, see it listed, remove — plus the rejections and the `--mock`-off error. |
 
 The suite is deliberately small: each test guards logic a future change could silently break, not code that is obvious by reading it. Unit tests live in `src/tests/` — compiled into the crate under `cfg(test)`, so they reach internals via `use crate::…`; binary-driven tests live in the crate-root `tests/` dir, the only place Cargo sets `CARGO_BIN_EXE_calypso-sim`.
 

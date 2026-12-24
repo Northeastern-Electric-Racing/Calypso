@@ -136,6 +136,29 @@ fn publish_returns_a_timestamp() {
             > 0,
         "a well-formed publish must return a ts_us"
     );
+    assert!(
+        sim.ok("publish", json!({"topic": "T", "value": 3, "type": "int"}))["ts_us"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "a well-formed int publish must return a ts_us"
+    );
+}
+
+#[test]
+fn publish_rejects_values_invalid_for_their_type() {
+    let mut sim = Sim::spawn();
+    for params in [
+        json!({"topic": "T"}),
+        json!({"topic": "T", "values": [1.0, 2.0]}),
+        json!({"topic": "T", "value": 1.5, "type": "int"}),
+        json!({"topic": "T", "value": 1, "type": "bool"}),
+    ] {
+        let (code, _) = sim
+            .call("publish", params.clone())
+            .expect_err("invalid publish must error");
+        assert_eq!(code, -32602, "{params} -> invalid params");
+    }
 }
 
 #[test]

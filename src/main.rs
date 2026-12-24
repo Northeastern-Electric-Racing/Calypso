@@ -156,7 +156,7 @@ async fn pub_frame(
             match DECODE_FUNCTION_MAP.get(&id) {
                 Some(func) => func(data),
                 None => vec![DecodeData::new(
-                    ValueType::Int(id as i32),
+                    ValueType::Int(id.cast_signed()),
                     "Calypso/Unknown",
                     "ID",
                 )],
@@ -166,7 +166,7 @@ async fn pub_frame(
         CanFrame::Remote(remote_frame) => {
             // Send frame ID for Remote
             vec![DecodeData::new(
-                ValueType::Int(remote_frame.raw_id() as i32),
+                ValueType::Int(remote_frame.raw_id().cast_signed()),
                 "Calypso/Events/RemoteFrame",
                 "id",
             )]

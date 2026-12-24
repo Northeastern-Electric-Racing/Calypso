@@ -8,7 +8,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::time::Duration;
 
-use crate::publish::{publish_data, resolve_values};
+use crate::proto::serverdata::server_data::Data;
+use crate::publish::{describe_data, publish_data, resolve_value};
 use crate::raw_mode::line_end;
 use zenoh::Session;
 
@@ -30,7 +31,7 @@ pub fn load_scenario(path: &str) -> Result<Scenario, String> {
 /// Validate a scenario up front so a bad file fails fast with a clear message
 /// instead of misbehaving mid-run:
 /// * the scenario is non-empty,
-/// * every publish step sets exactly one of `value` / `values`,
+/// * every publish step sets a `value` that is valid for its `type`,
 /// * every invoke step names an action that exists,
 /// * the invoke graph is acyclic, so every action terminates, and
 /// * no two actions bind the same interactive `key`.
@@ -47,9 +48,9 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
                 Step::Publish {
                     topic,
                     value,
-                    values,
+                    r#type,
                     ..
-                } => resolve_values(*value, values.as_deref())
+                } => resolve_value(*value, *r#type)
                     .map(|_| ())
                     .map_err(|e| format!("action '{name}': step for '{topic}': {e}"))?,
                 Step::Invoke(_) | Step::Sleep { .. } => {}
@@ -105,7 +106,7 @@ fn detect_cycle(
 pub(crate) enum Prim {
     Publish {
         topic: String,
-        values: Vec<f32>,
+        data: Data,
         unit: String,
     },
     Sleep(u64),
@@ -124,13 +125,18 @@ pub(crate) fn flatten(scenario: &Scenario, name: &str, out: &mut Vec<Prim>) {
             Step::Publish {
                 topic,
                 value,
-                values,
+                r#type,
                 unit,
-            } => out.push(Prim::Publish {
-                topic: topic.clone(),
-                values: resolve_values(*value, values.as_deref()).unwrap_or_default(),
-                unit: unit.clone().unwrap_or_default(),
-            }),
+            } => {
+                // `validate` has already rejected any step this would fail on
+                if let Ok(data) = resolve_value(*value, *r#type) {
+                    out.push(Prim::Publish {
+                        topic: topic.clone(),
+                        data,
+                        unit: unit.clone().unwrap_or_default(),
+                    });
+                }
+            }
             Step::Sleep { sleep_ms } => out.push(Prim::Sleep(*sleep_ms)),
         }
     }
@@ -167,27 +173,23 @@ pub async fn run_action(scenario: &Scenario, name: &str, session: &Session) {
         match prim {
             Prim::Sleep(ms) if ms > 0 => tokio::time::sleep(Duration::from_millis(ms)).await,
             Prim::Sleep(_) => {}
-            Prim::Publish {
-                topic,
-                values,
-                unit,
-            } => log_and_publish(name, &topic, &unit, &values, session).await,
+            Prim::Publish { topic, data, unit } => {
+                log_and_publish(name, &topic, &unit, data, session).await;
+            }
         }
     }
 }
 
-async fn log_and_publish(action: &str, topic: &str, unit: &str, values: &[f32], session: &Session) {
+async fn log_and_publish(action: &str, topic: &str, unit: &str, data: Data, session: &Session) {
     let nl = line_end();
     let unit_s = if unit.is_empty() {
         String::new()
     } else {
         format!(" {unit}")
     };
-    match publish_data(session, topic, unit, values).await {
-        Ok(_) => {
-            let vals: Vec<String> = values.iter().map(|v| format!("{v:.2}")).collect();
-            print!("[{action}] {topic} = [{}]{unit_s}{nl}", vals.join(", "));
-        }
+    let shown = describe_data(&data);
+    match publish_data(session, topic, unit, data).await {
+        Ok(_) => print!("[{action}] {topic} = {shown}{unit_s}{nl}"),
         Err(e) => print!("[{action}] error publishing {topic}: {e}{nl}"),
     }
     let _ = std::io::stdout().flush();

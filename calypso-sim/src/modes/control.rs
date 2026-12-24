@@ -109,6 +109,8 @@ async fn add_topic(args: &[String], cmd_tx: &SimCommandTx) {
             inc_max: (max - min) / 20.0,
             round: false,
         },
+        // The stdin form is float only; use the stream RPC's `type` for ints
+        r#type: definition_rs::Type::Float,
     };
     match runtime_topic::add_topic(cmd_tx, spec).await {
         Ok(name) => println!("added {name}"),
