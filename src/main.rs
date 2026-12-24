@@ -5,9 +5,15 @@ use std::{
 };
 
 use calypso::{
-    data::{DecodeData, EncodeData}, decode_data::DECODE_FUNCTION_MAP, encode_data::{ENCODABLE_KEY_LIST, ENCODE_FUNCTION_MAP}, imd_poll::imd_poll_main, proto::{
-        command_data::CommandData, serverdata::{self, ServerData, server_data::Data},
-    }, zenoh_handler::ZenohProcessor,
+    data::{DecodeData, EncodeData, ValueType},
+    decode_data::DECODE_FUNCTION_MAP,
+    encode_data::{ENCODABLE_KEY_LIST, ENCODE_FUNCTION_MAP},
+    imd_poll::imd_poll_main,
+    proto::{
+        command_data::CommandData,
+        serverdata::{self, ServerData},
+    },
+    zenoh_handler::ZenohProcessor,
 };
 use clap::Parser;
 use definition_rs::BidirMode;
@@ -149,14 +155,18 @@ async fn pub_frame(
             trace!("RECVED message with ID: {:#01x}", id);
             match DECODE_FUNCTION_MAP.get(&id) {
                 Some(func) => func(data),
-                None => vec![DecodeData::new(id as f32, "Calypso/Unknown", "ID")],
+                None => vec![DecodeData::new(
+                    ValueType::Int(id as i32),
+                    "Calypso/Unknown",
+                    "ID",
+                )],
             }
         }
         // CanRemoteFrame
         CanFrame::Remote(remote_frame) => {
             // Send frame ID for Remote
             vec![DecodeData::new(
-                remote_frame.raw_id() as f32,
+                ValueType::Int(remote_frame.raw_id() as i32),
                 "Calypso/Events/RemoteFrame",
                 "id",
             )]
@@ -165,21 +175,21 @@ async fn pub_frame(
         CanFrame::Error(error_frame) => {
             // Publish enum index of error onto CAN
             // TODO: maybe look into better representation?
-            let error_index: f32 = match CanError::from(error_frame) {
-                CanError::TransmitTimeout => 0.0,
-                CanError::LostArbitration(_) => 1.0,
-                CanError::ControllerProblem(_) => 2.0,
-                CanError::ProtocolViolation { .. } => 3.0,
-                CanError::TransceiverError => 4.0,
-                CanError::NoAck => 5.0,
-                CanError::BusOff => 6.0,
-                CanError::BusError => 7.0,
-                CanError::Restarted => 8.0,
-                CanError::DecodingFailure(_) => 9.0,
-                CanError::Unknown(_) => 10.0,
+            let error_index: i32 = match CanError::from(error_frame) {
+                CanError::TransmitTimeout => 0,
+                CanError::LostArbitration(_) => 1,
+                CanError::ControllerProblem(_) => 2,
+                CanError::ProtocolViolation { .. } => 3,
+                CanError::TransceiverError => 4,
+                CanError::NoAck => 5,
+                CanError::BusOff => 6,
+                CanError::BusError => 7,
+                CanError::Restarted => 8,
+                CanError::DecodingFailure(_) => 9,
+                CanError::Unknown(_) => 10,
             };
             vec![DecodeData::new(
-                error_index,
+                ValueType::Int(error_index),
                 "Calypso/Events/ErrorFrame",
                 "CanError enum",
             )]
@@ -193,7 +203,7 @@ async fn pub_frame(
         *cnt += 1;
         let mut payload = serverdata::ServerData::new();
         payload.unit.clone_from(&data.unit);
-        payload.data = Some(Data::ValF(data.value));
+        payload.data = Some(data.value.into());
         payload.time_us = timestamp;
 
         match main_send.send((data.topic.clone(), payload)).await {
@@ -224,7 +234,7 @@ async fn bidir_manager(
             Some(func) => func.0,
             None => panic!("An unknown message was initialized!"),
         };
-        let ret = encoder_func(Vec::new());
+        let ret = encoder_func(None).expect("Encoding a default value cannot be a type mismatch");
         send_map.insert(ret.id, ret);
     }
 
@@ -289,7 +299,7 @@ async fn release_commands(send_map: &HashMap<u32, EncodeData>, can_push_send: &S
                 Err(err) => warn!("Error sending can command to can manager {}", err),
             },
             None => {
-                warn!("Packet is too long: {}", msg.1);
+                warn!("Packet is too long: {:?}", msg.1);
             }
         }
     }
@@ -318,10 +328,22 @@ fn parse_cmd_msg(
         return None;
     };
 
+    let Some(cmd) = msg.1.cmd else {
+        warn!("Received unparsable command!");
+        return None;
+    };
+
     debug!("Parsing message with key {}", key);
 
     if let Some(func) = ENCODE_FUNCTION_MAP.get(&key) {
-        let ret = func.0(msg.1.data);
+        let value: ValueType = cmd.into();
+        let Some(ret) = func.0(Some(value)) else {
+            warn!(
+                "Rejecting command {}: received {:?}, which does not match the command's type or range",
+                key, value
+            );
+            return None;
+        };
         if func.1 == BidirMode::Broadcast {
             send_map.insert(ret.id, ret);
             None

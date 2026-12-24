@@ -1,7 +1,7 @@
 use std::{env, fs::File, io::Read};
 
 use can_dbc::{ByteOrder, NumericValue};
-use definition_rs::{CANMsg, CANPoint, Formatter, NetField, Sim};
+use definition_rs::{CANMsg, CANPoint, Formatter, NetField, Sim, Type};
 
 /// decode a DBC file and paste (mostly) compliant JSON to stdout
 fn main() {
@@ -58,6 +58,17 @@ fn main() {
                 NumericValue::Double(d) => d as f32,
             };
 
+            // try and guess whether it could be int
+            let db_type = if signal.factor.fract() != 0.0
+                || signal.offset.fract() != 0.0
+                || matches!(signal.min, NumericValue::Double(_))
+                || matches!(signal.max, NumericValue::Double(_))
+            {
+                Type::Float
+            } else {
+                Type::Int
+            };
+
             points.push(CANPoint {
                 size: signal.size as usize,
                 name: None,
@@ -75,6 +86,7 @@ fn main() {
                     inc_max: 2.0,
                     round: None,
                 }),
+                r#type: Some(db_type),
             });
 
             fields.push(NetField {

@@ -24,7 +24,7 @@ pub fn gen_decode_data(_item: TokenStream) -> TokenStream {
         use bitstream_io::{BigEndian, LittleEndian, BitReader, BitRead};
         use phf::phf_map;
         use definition_rs::*;
-        use crate::data::{DecodeData, FormatData};
+        use crate::data::{DecodeData, FormatData, ValueType};
     };
     let mut __decode_functions = quote! {};
     let mut __decode_map_entries = ProcMacro2TokenStream::new();
@@ -138,7 +138,7 @@ pub fn gen_encode_data(_item: TokenStream) -> TokenStream {
         use bitstream_io::{BigEndian, LittleEndian, BitWriter, BitWrite};
         use phf::phf_map;
         use definition_rs::*;
-        use crate::data::{EncodeData, FormatData};
+        use crate::data::{EncodeData, FormatData, ValueType};
     };
     let mut __encode_functions = quote! {};
     let mut __encode_map_entries = ProcMacro2TokenStream::new();
@@ -188,7 +188,7 @@ pub fn gen_encode_data(_item: TokenStream) -> TokenStream {
 
         #__encode_functions
 
-        pub static ENCODE_FUNCTION_MAP: phf::Map<&'static str, (fn(data: Vec<f32>) -> EncodeData, BidirMode)> = phf_map! {
+        pub static ENCODE_FUNCTION_MAP: phf::Map<&'static str, (fn(data: Option<ValueType>) -> Option<EncodeData>, BidirMode)> = phf_map! {
             #__encode_map_entries
         };
 

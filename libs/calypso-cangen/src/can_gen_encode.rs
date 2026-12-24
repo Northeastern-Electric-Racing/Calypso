@@ -1,3 +1,5 @@
+use crate::validate::int_point_range;
+use definition_rs::Type;
 use definition_rs::{CANMsg, CANPoint};
 use proc_macro2::Literal;
 use proc_macro2::TokenStream as ProcMacro2TokenStream;
@@ -10,16 +12,9 @@ use quote::{format_ident, quote};
 pub fn gen_encoder_fn(msg: &mut CANMsg) -> ProcMacro2TokenStream {
     match &msg.key {
         Some(_key) => {
-            let point_encoders = msg
-                .points
-                .iter_mut()
-                .map(gen_encoder_point)
-                .collect::<Vec<ProcMacro2TokenStream>>()
-                .into_iter()
-                .fold(ProcMacro2TokenStream::new(), |mut acc, ts| {
-                    acc.extend(ts);
-                    acc
-                });
+            let first_pt = msg.points.first().unwrap();
+
+            let ts = gen_encoder_point(first_pt);
             let fn_name = format_ident!(
                 "encode_{}",
                 msg.desc.clone().to_lowercase().replace(' ', "_")
@@ -27,15 +22,14 @@ pub fn gen_encoder_fn(msg: &mut CANMsg) -> ProcMacro2TokenStream {
             let id_int = u32::from_str_radix(msg.id.clone().trim_start_matches("0x"), 16).unwrap();
             let ext_ident = msg.is_ext.unwrap_or(false);
             quote! {
-                pub fn #fn_name(data: Vec<f32>) -> EncodeData {
+                pub fn #fn_name(data: Option<ValueType>) -> Option<EncodeData> {
                     let mut writer = BitWriter::endian(Vec::new(), BigEndian);
-                    let mut pt_index: usize = 0;
-                    #point_encoders
-                    EncodeData {
+                    #ts
+                    Some(EncodeData {
                         value: writer.into_writer(),
                         id: #id_int,
                         is_ext: #ext_ident,
-                    }
+                    })
                 }
             }
         }
@@ -48,7 +42,7 @@ pub fn gen_encoder_fn(msg: &mut CANMsg) -> ProcMacro2TokenStream {
 /**
  *  Function to generate encoder line for `CANPoint`
  */
-fn gen_encoder_point(point: &mut CANPoint) -> ProcMacro2TokenStream {
+fn gen_encoder_point(point: &CANPoint) -> ProcMacro2TokenStream {
     let size_literal = Literal::usize_unsuffixed(point.size);
     let write_type = match point.signed {
         Some(true) => match point.size {
@@ -62,17 +56,41 @@ fn gen_encoder_point(point: &mut CANPoint) -> ProcMacro2TokenStream {
             _ => quote! { u32 },
         },
     };
-    let default_value: f32 = point.default.unwrap_or(0f32);
-    let float_final = if let Some(formatter) = &point.formatter {
-        let id = format_ident!("{}_e", formatter.key);
-        let arg = formatter.arg;
-        let format_prefix = quote! { FormatData::#id };
-        quote! {
-            #format_prefix ( *data.get(pt_index).unwrap_or(&(#default_value)), #arg )
+    let default_value: f64 = point.default.unwrap_or(0f64);
+
+    // Extract the command value, rejecting (returning None) a value of the wrong type
+    let float_final = match point.r#type.unwrap_or_default() {
+        Type::Float => {
+            let def_value_f32 = default_value as f32;
+            let extract = quote! {
+                let value: f32 = match data {
+                    None => #def_value_f32,
+                    Some(ValueType::Float(f)) => f,
+                    Some(ValueType::Int(_)) => return None,
+                };
+            };
+            if let Some(formatter) = &point.formatter {
+                let id = format_ident!("{}_e", formatter.key);
+                let arg = formatter.arg;
+                quote! {{ #extract FormatData::#id(value, #arg) }}
+            } else {
+                quote! {{ #extract value }}
+            }
         }
-    } else {
-        quote! {
-            ( *data.get(pt_index).unwrap_or(&(#default_value)) )
+        Type::Int => {
+            let (min, max) = int_point_range(point);
+            let def_value_i32 = default_value as i32;
+            let min_i32 = min as i32;
+            let max_i32 = max as i32;
+            quote! {{
+                let value: i32 = match data {
+                    None => #def_value_i32,
+                    // Reject values the point cannot hold rather than wrapping/truncating
+                    Some(ValueType::Int(i)) if (#min_i32..=#max_i32).contains(&i) => i,
+                    Some(_) => return None,
+                };
+                value
+            }}
         }
     };
 
@@ -103,6 +121,5 @@ fn gen_encoder_point(point: &mut CANPoint) -> ProcMacro2TokenStream {
     };
     quote! {
         #write_line
-        pt_index += 1;
     }
 }

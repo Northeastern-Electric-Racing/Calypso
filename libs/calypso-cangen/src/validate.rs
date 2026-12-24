@@ -1,5 +1,5 @@
 use crate::CANGEN_SPEC_PATH;
-use definition_rs::{BidirMode, OdysseyMsg, Sim};
+use definition_rs::{BidirMode, CANPoint, OdysseyMsg, Sim, Type};
 use regex::Regex;
 use std::collections::HashSet;
 use std::fs;
@@ -64,6 +64,26 @@ pub enum CANSpecError {
     PointFloatBitCount(usize, String, usize),
 
     #[error(
+        "IEEE754 float point {0} of Message {1} has type int. IEEE754 points must be type float."
+    )]
+    PointFloatTypeInt(usize, String),
+
+    #[error(
+        "Point {0} of Message {1} has type int and a formatter. Formatters may only be used on float points."
+    )]
+    PointFormatterTypeInt(usize, String),
+
+    #[error(
+        "Int point {0} of Message {1} has default {2}, which is not a whole number."
+    )]
+    PointIntDefaultNotWhole(usize, String, f64),
+
+    #[error(
+        "Int point {0} of Message {1} has default {2}, which does not fit in its range [{3}, {4}]."
+    )]
+    PointIntDefaultOutOfRange(usize, String, f64, i64, i64),
+
+    #[error(
         "Point {0} of Message {1} specifies a default value, but the message is not a bidirectional broadcast message."
     )]
     BidirDefaultValueButOneshot(usize, String),
@@ -94,6 +114,11 @@ pub enum CANSpecError {
     )]
     CanIdTooLarge(String, String),
 
+    #[error(
+        "Encodable message {0} (key {1}) has {2} points. Encodable messages must have exactly 1 point."
+    )]
+    EncodablePointCount(String, String, usize),
+
     #[error(transparent)] // Pass-through for IO error
     IOError(#[from] std::io::Error),
 }
@@ -104,6 +129,18 @@ pub const CMD_STATE_PREFIX: &str = "CMD_STATE";
 /// Whether `key` is usable as a single Zenoh key expression chunk (commands arrive on `NER_CMD/<key>/REQ`)
 fn is_valid_key(key: &str) -> bool {
     !key.is_empty() && !key.chars().any(|c| "/*$?#".contains(c))
+}
+
+/// Inclusive range of values an int point can hold on the wire, capped to what an i32 can represent.
+/// Shared with the encoder so its runtime range check matches validation.
+pub(crate) fn int_point_range(point: &CANPoint) -> (i64, i64) {
+    // Clamp so malformed sizes (reported by other validators) cannot overflow the shifts here
+    let size = point.size.clamp(1, 32);
+    if let Some(true) = point.signed {
+        (-(1i64 << (size - 1)), (1i64 << (size - 1)) - 1)
+    } else {
+        (0, ((1i64 << size) - 1).min(i64::from(i32::MAX)))
+    }
 }
 
 /// Whether `topic` is `CMD_STATE/<key>/<field>`, with a single non-empty `<field>` segment
@@ -260,6 +297,17 @@ fn validate_msg(
                 ));
             }
 
+            // Check encodable message has exactly one point (commands carry a single value)
+            if let Some(ref _key) = _msg.key
+                && _msg.points.len() != 1
+            {
+                _errors.push(CANSpecError::EncodablePointCount(
+                    _msg.desc.clone(),
+                    _key.clone(),
+                    _msg.points.len(),
+                ));
+            }
+
             let mut _is_byte_aligned = true; // if the whole message has only byte aligned points
             let mut _contains_little_endians = false; // if the message contains any little endian points
 
@@ -336,6 +384,42 @@ fn validate_msg(
                     ));
                 }
 
+                // Check IEEE754 f32 point is not declared as an int
+                if let Some(true) = _point.ieee754_f32
+                    && matches!(_point.r#type.unwrap_or_default(), Type::Int)
+                {
+                    _errors.push(CANSpecError::PointFloatTypeInt(_i, _msg.id.clone()));
+                }
+
+                // Check int point does not use a formatter (formatters operate on floats)
+                if _point.formatter.is_some()
+                    && matches!(_point.r#type.unwrap_or_default(), Type::Int)
+                {
+                    _errors.push(CANSpecError::PointFormatterTypeInt(_i, _msg.id.clone()));
+                }
+
+                // Check int point default is a whole number within the point's range
+                if let Some(_default) = _point.default
+                    && matches!(_point.r#type.unwrap_or_default(), Type::Int)
+                {
+                    let (_min, _max) = int_point_range(_point);
+                    if _default.fract() != 0.0 {
+                        _errors.push(CANSpecError::PointIntDefaultNotWhole(
+                            _i,
+                            _msg.id.clone(),
+                            _default,
+                        ));
+                    } else if _default < _min as f64 || _default > _max as f64 {
+                        _errors.push(CANSpecError::PointIntDefaultOutOfRange(
+                            _i,
+                            _msg.id.clone(),
+                            _default,
+                            _min,
+                            _max,
+                        ));
+                    }
+                }
+
                 // Check that a user isnt using the default value it is useless
                 if _point.default.is_some() {
                     match _msg.bidir_mode {
@@ -343,7 +427,6 @@ fn validate_msg(
                         BidirMode::Oneshot => _errors.push(
                             CANSpecError::BidirDefaultValueButOneshot(_i, _msg.id.clone()),
                         ),
-                        BidirMode::Configuration => todo!(),
                     }
                 }
             }

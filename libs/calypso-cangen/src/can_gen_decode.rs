@@ -1,3 +1,4 @@
+use definition_rs::Type;
 use definition_rs::{CANMsg, CANPoint, NetField};
 use proc_macro2::Literal;
 use proc_macro2::TokenStream as ProcMacro2TokenStream;
@@ -166,15 +167,38 @@ fn gen_decoder_point(index: usize, point: &mut CANPoint) -> ProcMacro2TokenStrea
         if let Some(formatter) = &point.formatter {
             let format_prefix = format_ident!("{}_d", formatter.key);
             let arg = formatter.arg;
-            quote! { let #point_name = FormatData::#format_prefix (f32::from_bits(#read_func), #arg); }
+            quote! { let #point_name = ValueType::Float( FormatData::#format_prefix (f32::from_bits(#read_func), #arg)); }
         } else {
-            quote! { let #point_name = f32::from_bits(#read_func); }
+            quote! { let #point_name = ValueType::Float( f32::from_bits(#read_func)); }
         }
     } else if let Some(format) = &point.formatter {
         let format_prefix = format_ident!("{}_d", format.key);
         let arg = format.arg;
-        quote! { let #point_name = FormatData::#format_prefix (#read_func as f32, #arg); }
+        quote! { let #point_name = ValueType::Float( FormatData::#format_prefix (#read_func as f32, #arg)); }
     } else {
-        quote! { let #point_name = #read_func as f32; }
+        match point.r#type.unwrap_or_default() {
+            Type::Float => quote! { let #point_name = ValueType::Float(#read_func as f32); },
+            Type::Int => {
+                // Only an unsigned 32 bit point can exceed i32, so saturate it to i32::MAX
+                if point.signed != Some(true) && point.size == 32 {
+                    let point_label = point.name.clone().unwrap_or_else(|| format!("#{}", index + 1));
+                    quote! {
+                        let #point_name = ValueType::Int({
+                            let raw = #read_func;
+                            i32::try_from(raw).unwrap_or_else(|_| {
+                                ::tracing::warn!(
+                                    "Saturating unsigned 32 bit point {} value {} to i32::MAX",
+                                    #point_label,
+                                    raw
+                                );
+                                i32::MAX
+                            })
+                        });
+                    }
+                } else {
+                    quote! { let #point_name = ValueType::Int(#read_func as i32); }
+                }
+            }
+        }
     }
 }
